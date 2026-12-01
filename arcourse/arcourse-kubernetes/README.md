@@ -25,6 +25,15 @@ local arcourse-kubernetes = import 'arcourse/arcourse-kubernetes/main.libsonnet'
 
 ## Fields
 
+### action
+
+Action node mixins: a patch base with required params and validation issues, plus restart and scale.
+
+```jsonnet
+arcourse-kubernetes.action
+```
+
+
 ### apps
 
 Pod and replicaset tables plus restart and scale actions for workloads.
