@@ -60,11 +60,14 @@ local actionLib =
           local rest = splitPrefix(valueSegs[1:]);
           { prefix: [valueSegs[0]] + rest.prefix, suffix: rest.suffix };
 
+      local originValue(node, name) =
+        if std.objectHasAll(node, '_vars') && std.objectHas(node._vars, name) then node._vars[name] else node[name];
+
       local resolveBase(root, node, prefixSegs) =
         std.foldl(
           function(acc, seg)
             if std.objectHas(seg, 'const') then acc[seg.const]
-            else acc[seg.origin](std.toString(node[seg.origin])),
+            else acc[seg.origin](std.toString(originValue(node, seg.origin))),
           prefixSegs,
           root
         );
@@ -100,7 +103,7 @@ local actionLib =
 
       local resolveLiteralSegment(node, item, seg) =
         if std.objectHas(seg, 'const') then seg.const
-        else if std.objectHas(seg, 'origin') then std.toString(node[seg.origin])
+        else if std.objectHas(seg, 'origin') then std.toString(originValue(node, seg.origin))
         else resolveKey(seg, item);
 
       local resolveLiteralSegments(node, item, segs) =
@@ -419,30 +422,20 @@ local actionLib =
               return a.localeCompare(b);
             }
 
-            function firstCol(table) {
-              var th = table.querySelector('thead th');
-              return th ? th.dataset.col : null;
-            }
-
             function apply(table) {
               var ths = headers(table);
               ths.forEach(function (th) { th.classList.remove('sort-asc', 'sort-desc'); });
-              if (ths.length === 0) return;
-              var key = window.hashParams.get('sort');
-              var desc = window.hashParams.get('dir') === 'desc';
-              var i = 0;
-              if (key) {
-                i = -1;
-                ths.forEach(function (th, idx) { if (th.dataset.col === key) i = idx; });
-                if (i < 0) { i = 0; desc = false; }
-              } else {
-                desc = false;
-              }
-              ths[i].classList.add(desc ? 'sort-desc' : 'sort-asc');
               var tbody = table.querySelector('tbody');
               if (!tbody || tbody.querySelector('td.empty')) return;
               var rows = Array.prototype.slice.call(tbody.querySelectorAll('tr'));
+              rows.forEach(function (r, idx) { if (r.dataset.order === undefined) r.dataset.order = String(idx); });
+              var key = window.hashParams.get('sort');
+              var desc = window.hashParams.get('dir') === 'desc';
+              var i = -1;
+              ths.forEach(function (th, idx) { if (th.dataset.col === key) i = idx; });
+              if (i >= 0) ths[i].classList.add(desc ? 'sort-desc' : 'sort-asc');
               rows.sort(function (a, b) {
+                if (i < 0) return Number(a.dataset.order) - Number(b.dataset.order);
                 var r = compare(cellText(a, i), cellText(b, i));
                 return desc ? -r : r;
               });
@@ -464,28 +457,16 @@ local actionLib =
               var table = th.closest('table.table');
               if (!table) return;
               var key = th.dataset.col;
-              var first = firstCol(table);
-              var curKey = window.hashParams.get('sort') || first;
+              var curKey = window.hashParams.get('sort');
               var curDesc = window.hashParams.get('dir') === 'desc';
-              var nextKey;
-              var nextDesc;
               if (curKey !== key) {
-                nextKey = key;
-                nextDesc = false;
+                window.hashParams.set('sort', key);
+                window.hashParams.remove('dir');
               } else if (!curDesc) {
-                nextKey = key;
-                nextDesc = true;
+                window.hashParams.set('dir', 'desc');
               } else {
-                nextKey = first;
-                nextDesc = false;
-              }
-              if (nextKey === first && !nextDesc) {
                 window.hashParams.remove('sort');
                 window.hashParams.remove('dir');
-              } else {
-                window.hashParams.set('sort', nextKey);
-                if (nextDesc) window.hashParams.set('dir', 'desc');
-                else window.hashParams.remove('dir');
               }
               applyAll();
             });
@@ -583,10 +564,12 @@ local actionLib =
           columns:: [],
           rowLinks:: [],
           pagination:: null,
+          params:: null,
           local rows = if std.isArray(c.items) then c.items else [],
           local nav = paginationNav { pagination:: c.pagination },
           html: [
             { element: 'style', children: [style] },
+          ] + (if c.params != null && c.params.visible then [c.params] else []) + [
             {
               element: 'div',
               attributes: { class: 'card table-card' },
@@ -1598,6 +1581,8 @@ local actionLib =
       breadcrumbs:
         local isVar(seg) = std.length(seg) > 0 && seg[0] == '$';
         local varName(seg) = std.substr(seg, 1, std.length(seg) - 1);
+        local varValue(node, name) =
+          if std.objectHasAll(node, '_vars') && std.objectHas(node._vars, name) then node._vars[name] else std.get(node, name, '');
 
         local style = |||
           @scope (.breadcrumbs) {
@@ -1655,7 +1640,7 @@ local actionLib =
                 local entry =
                   if isVar(seg) then
                     local v = varName(seg);
-                    local val = std.toString(std.get(c.node, v, ''));
+                    local val = std.toString(varValue(c.node, v));
                     { url: acc.url + '/' + v + '/' + val, name: v, value: val }
                   else
                     { url: acc.url + '/' + seg, name: null, value: seg };
@@ -1686,6 +1671,130 @@ local actionLib =
             ],
         },
       action:
+        local controlsLib =
+          local text(value) = if value == null then null else std.toString(value);
+
+          local option = {
+            local c = self,
+            value:: error 'option requires a value',
+            selected:: false,
+            html: {
+              element: 'option',
+              attributes: { value: c.value, selected: c.selected },
+              children: [c.value],
+            },
+          };
+
+          local numberControl = {
+            local c = self,
+            name:: error 'numberControl requires a name',
+            value:: null,
+            html: {
+              element: 'input',
+              attributes: { type: 'number', step: 'any', name: c.name, value: text(c.value) },
+            },
+          };
+
+          local textControl = {
+            local c = self,
+            name:: error 'textControl requires a name',
+            value:: null,
+            html: {
+              element: 'input',
+              attributes: { type: 'text', name: c.name, value: c.value },
+            },
+          };
+
+          local selectControl = {
+            local c = self,
+            name:: error 'selectControl requires a name',
+            options:: error 'selectControl requires options',
+            value:: null,
+            local current = if c.value == null then '' else std.toString(c.value),
+            html: {
+              element: 'select',
+              attributes: { name: c.name },
+              children: [
+                option { value:: v, selected:: v == current }
+                for v in [''] + c.options
+              ],
+            },
+          };
+
+          local multiSelectControl = {
+            local c = self,
+            name:: error 'multiSelectControl requires a name',
+            options:: error 'multiSelectControl requires options',
+            value:: null,
+            local current = [std.toString(v) for v in (if c.value == null then [] else c.value)],
+            html: {
+              element: 'select',
+              attributes: { name: c.name, multiple: true, size: std.min(std.length(c.options), 6) },
+              children: [
+                option { value:: v, selected:: std.member(current, v) }
+                for v in c.options
+              ],
+            },
+          };
+
+          local repeatedTextControl = {
+            local c = self,
+            name:: error 'repeatedTextControl requires a name',
+            value:: null,
+            html: [
+              { element: 'input', attributes: { type: 'text', name: c.name, value: v } }
+              for v in [std.toString(v) for v in (if c.value == null then [] else c.value)] + ['']
+            ],
+          };
+
+          local hiddenControl = {
+            local c = self,
+            name:: error 'hiddenControl requires a name',
+            value:: null,
+            html: [
+              { element: 'input', attributes: { type: 'hidden', name: c.name, value: std.toString(v) } }
+              for v in if c.value == null then [] else if std.isArray(c.value) then c.value else [c.value]
+            ],
+          };
+
+          local enumOf(spec) = [std.toString(v) for v in std.get(spec, 'enum', [])];
+
+          local itemSpec(spec) =
+            local items = std.get(spec, 'items', 'string');
+            if std.isObject(items) then items else { type: items };
+
+          local scalarTypes = ['number', 'string', 'boolean'];
+
+          local scalarControl = {
+            local c = self,
+            spec:: error 'scalarControl requires a spec',
+            name:: c.spec.name,
+            value:: null,
+            local enum = enumOf(c.spec),
+            html:
+              if std.length(enum) > 0 then (selectControl { name:: c.name, options:: enum, value:: c.value }).html
+              else if c.spec.type == 'boolean' then (selectControl { name:: c.name, options:: ['true', 'false'], value:: c.value }).html
+              else if c.spec.type == 'number' then (numberControl { name:: c.name, value:: c.value }).html
+              else (textControl { name:: c.name, value:: c.value }).html,
+          };
+
+          local arrayControl = {
+            local c = self,
+            spec:: error 'arrayControl requires a spec',
+            name:: c.spec.name,
+            value:: null,
+            local enum = enumOf(itemSpec(c.spec)),
+            html:
+              if std.length(enum) > 0 then (multiSelectControl { name:: c.name, options:: enum, value:: c.value }).html
+              else (repeatedTextControl { name:: c.name, value:: c.value }).html,
+          };
+
+          {
+            scalarTypes: scalarTypes,
+            scalarControl: scalarControl,
+            arrayControl: arrayControl,
+            hiddenControl: hiddenControl,
+          };
         local script = |||
           function isDirty(controls) {
             return Array.prototype.some.call(controls, function (control) {
@@ -1774,6 +1883,9 @@ local actionLib =
               color: inherit;
               opacity: 0.6;
             }
+            .planned {
+              opacity: 0.6;
+            }
             .buttons {
               display: flex;
               gap: 0.5em;
@@ -1810,6 +1922,19 @@ local actionLib =
 
         local paramsFormId = 'action-params';
 
+        local planned = {
+          local c = self,
+          at:: error 'planned requires at',
+          html: {
+            element: 'p',
+            attributes: { class: 'planned' },
+            children: [
+              'Planned ',
+              { element: 'time', attributes: { datetime: c.at }, children: [std.strReplace(std.substr(c.at, 0, 19), 'T', ' ')] },
+            ],
+          },
+        };
+
         local issue = {
           local c = self,
           message:: error 'issue requires a message',
@@ -1819,68 +1944,6 @@ local actionLib =
             attributes: { class: if c.hint then 'issue hint' else 'issue' },
             children: [c.message],
           },
-        };
-
-        local numberControl = {
-          local c = self,
-          name:: error 'numberControl requires a name',
-          value:: null,
-          html: {
-            element: 'input',
-            attributes: { type: 'number', step: 'any', name: c.name, value: if c.value == null then null else std.toString(c.value) },
-          },
-        };
-
-        local textControl = {
-          local c = self,
-          name:: error 'textControl requires a name',
-          value:: null,
-          html: {
-            element: 'input',
-            attributes: { type: 'text', name: c.name, value: c.value },
-          },
-        };
-
-        local booleanOption = {
-          local c = self,
-          value:: error 'booleanOption requires a value',
-          selected:: false,
-          html: {
-            element: 'option',
-            attributes: { value: c.value, selected: c.selected },
-            children: [c.value],
-          },
-        };
-
-        local booleanControl = {
-          local c = self,
-          name:: error 'booleanControl requires a name',
-          value:: null,
-          local current = if c.value == null then '' else std.toString(c.value),
-          html: {
-            element: 'select',
-            attributes: { name: c.name },
-            children: [
-              booleanOption { value:: v, selected:: v == current }
-              for v in ['', 'true', 'false']
-            ],
-          },
-        };
-
-        local hiddenControl = {
-          local c = self,
-          name:: error 'hiddenControl requires a name',
-          value:: null,
-          html: [
-            { element: 'input', attributes: { type: 'hidden', name: c.name, value: std.toString(v) } }
-            for v in if c.value == null then [] else if std.isArray(c.value) then c.value else [c.value]
-          ],
-        };
-
-        local controls = {
-          number: numberControl,
-          string: textControl,
-          boolean: booleanControl,
         };
 
         local field = {
@@ -1894,18 +1957,18 @@ local actionLib =
           local initial = std.objectHas(c.initialValues, name),
           local value = if present then c.params[name] else if initial then c.initialValues[name] else null,
           html:
-            if std.objectHas(controls, c.spec.type) then [{
+            if std.member(controlsLib.scalarTypes, c.spec.type) then [{
               element: 'label',
               children: [
                 { element: 'span', children: [name] },
-                controls[c.spec.type] { name:: name, value:: value },
+                controlsLib.scalarControl { spec:: c.spec, value:: value },
               ],
             }] + [
               issue { message:: i.message, hint:: !present }
               for i in c.issues
               if present || !initial
             ]
-            else hiddenControl { name:: name, value:: value },
+            else controlsLib.hiddenControl { name:: name, value:: value },
         };
 
         local paramsForm = {
@@ -1916,7 +1979,7 @@ local actionLib =
           issues:: [],
           html: {
             element: 'form',
-            attributes: { id: paramsFormId, class: 'params', method: 'get' },
+            attributes: { id: paramsFormId, class: 'params', method: 'get', autocomplete: 'off' },
             children: [
               field {
                 spec:: spec,
@@ -1954,6 +2017,7 @@ local actionLib =
         {
           local c = self,
           evaluationId:: error 'Action requires an evaluationId',
+          evaluatedAt:: '',
           summary:: '',
           label:: 'Apply',
           paramSpecs:: [],
@@ -1963,7 +2027,7 @@ local actionLib =
           local hasParams = std.length(c.paramSpecs) > 0,
           local issues = if c.action != null && std.objectHas(c.action, 'issues') then c.action.issues else [],
           local applicable = c.action != null && !std.objectHas(c.action, 'issues'),
-          local paramNames = [spec.name for spec in c.paramSpecs if std.objectHas(controls, spec.type)],
+          local paramNames = [spec.name for spec in c.paramSpecs if std.member(controlsLib.scalarTypes, spec.type)],
           local formIssues = [i for i in issues if !std.member(paramNames, std.get(i, 'param', null))],
           html: [
             { element: 'style', children: [style] },
@@ -1973,6 +2037,7 @@ local actionLib =
               attributes: { class: 'action card' },
               children:
                 (if c.summary != '' then [{ element: 'p', children: [c.summary] }] else []) +
+                (if c.evaluatedAt != '' then [planned { at:: c.evaluatedAt }] else []) +
                 [
                   issue { message:: if std.objectHas(i, 'param') then '%s: %s' % [i.param, i.message] else i.message }
                   for i in formIssues
@@ -1985,6 +2050,303 @@ local actionLib =
                     (if hasParams then [planButton] else []) +
                     (if applicable then [applyForm { evaluationId:: c.evaluationId, label:: c.label }] else []),
                 }],
+            },
+          ],
+        },
+      params:
+        local controlsLib =
+          local text(value) = if value == null then null else std.toString(value);
+
+          local option = {
+            local c = self,
+            value:: error 'option requires a value',
+            selected:: false,
+            html: {
+              element: 'option',
+              attributes: { value: c.value, selected: c.selected },
+              children: [c.value],
+            },
+          };
+
+          local numberControl = {
+            local c = self,
+            name:: error 'numberControl requires a name',
+            value:: null,
+            html: {
+              element: 'input',
+              attributes: { type: 'number', step: 'any', name: c.name, value: text(c.value) },
+            },
+          };
+
+          local textControl = {
+            local c = self,
+            name:: error 'textControl requires a name',
+            value:: null,
+            html: {
+              element: 'input',
+              attributes: { type: 'text', name: c.name, value: c.value },
+            },
+          };
+
+          local selectControl = {
+            local c = self,
+            name:: error 'selectControl requires a name',
+            options:: error 'selectControl requires options',
+            value:: null,
+            local current = if c.value == null then '' else std.toString(c.value),
+            html: {
+              element: 'select',
+              attributes: { name: c.name },
+              children: [
+                option { value:: v, selected:: v == current }
+                for v in [''] + c.options
+              ],
+            },
+          };
+
+          local multiSelectControl = {
+            local c = self,
+            name:: error 'multiSelectControl requires a name',
+            options:: error 'multiSelectControl requires options',
+            value:: null,
+            local current = [std.toString(v) for v in (if c.value == null then [] else c.value)],
+            html: {
+              element: 'select',
+              attributes: { name: c.name, multiple: true, size: std.min(std.length(c.options), 6) },
+              children: [
+                option { value:: v, selected:: std.member(current, v) }
+                for v in c.options
+              ],
+            },
+          };
+
+          local repeatedTextControl = {
+            local c = self,
+            name:: error 'repeatedTextControl requires a name',
+            value:: null,
+            html: [
+              { element: 'input', attributes: { type: 'text', name: c.name, value: v } }
+              for v in [std.toString(v) for v in (if c.value == null then [] else c.value)] + ['']
+            ],
+          };
+
+          local hiddenControl = {
+            local c = self,
+            name:: error 'hiddenControl requires a name',
+            value:: null,
+            html: [
+              { element: 'input', attributes: { type: 'hidden', name: c.name, value: std.toString(v) } }
+              for v in if c.value == null then [] else if std.isArray(c.value) then c.value else [c.value]
+            ],
+          };
+
+          local enumOf(spec) = [std.toString(v) for v in std.get(spec, 'enum', [])];
+
+          local itemSpec(spec) =
+            local items = std.get(spec, 'items', 'string');
+            if std.isObject(items) then items else { type: items };
+
+          local scalarTypes = ['number', 'string', 'boolean'];
+
+          local scalarControl = {
+            local c = self,
+            spec:: error 'scalarControl requires a spec',
+            name:: c.spec.name,
+            value:: null,
+            local enum = enumOf(c.spec),
+            html:
+              if std.length(enum) > 0 then (selectControl { name:: c.name, options:: enum, value:: c.value }).html
+              else if c.spec.type == 'boolean' then (selectControl { name:: c.name, options:: ['true', 'false'], value:: c.value }).html
+              else if c.spec.type == 'number' then (numberControl { name:: c.name, value:: c.value }).html
+              else (textControl { name:: c.name, value:: c.value }).html,
+          };
+
+          local arrayControl = {
+            local c = self,
+            spec:: error 'arrayControl requires a spec',
+            name:: c.spec.name,
+            value:: null,
+            local enum = enumOf(itemSpec(c.spec)),
+            html:
+              if std.length(enum) > 0 then (multiSelectControl { name:: c.name, options:: enum, value:: c.value }).html
+              else (repeatedTextControl { name:: c.name, value:: c.value }).html,
+          };
+
+          {
+            scalarTypes: scalarTypes,
+            scalarControl: scalarControl,
+            arrayControl: arrayControl,
+            hiddenControl: hiddenControl,
+          };
+
+        local style = |||
+          @scope (.table-params) {
+            :scope.card {
+              padding: 0.25em;
+            }
+            :scope {
+              font-family: monospace;
+            }
+            summary {
+              cursor: pointer;
+              color: var(--primary-color);
+              padding: 0.3em 0.4em;
+              user-select: none;
+            }
+            form {
+              display: flex;
+              flex-direction: column;
+              align-items: flex-start;
+              gap: 0.75em;
+              margin: 0;
+              padding: 0.3em 0.4em 0.6em;
+            }
+            .group {
+              display: flex;
+              flex-direction: column;
+              gap: 0.3em;
+            }
+            .group-title {
+              opacity: 0.6;
+            }
+            .fields {
+              display: flex;
+              flex-wrap: wrap;
+              align-items: flex-end;
+              gap: 0.5em 1em;
+            }
+            label {
+              display: flex;
+              flex-direction: column;
+              gap: 0.2em;
+            }
+            .values {
+              display: flex;
+              flex-direction: column;
+              gap: 0.2em;
+            }
+            input, select {
+              font-family: inherit;
+              font-size: inherit;
+              color: var(--on-background-color);
+              background-color: var(--container-low-color);
+              border: 1px solid var(--border-color);
+              border-radius: 0.5em;
+              padding: 0.3em 0.6em;
+            }
+            input:focus, select:focus {
+              outline: 2px solid var(--primary-color);
+              outline-offset: 2px;
+            }
+            .buttons {
+              display: flex;
+              align-items: center;
+              gap: 0.75em;
+            }
+            button {
+              font-family: inherit;
+              font-size: inherit;
+              color: var(--on-background-color);
+              background-color: var(--container-low-color);
+              border: 1px solid var(--border-color);
+              border-radius: 0.5em;
+              padding: 0.3em 1em;
+              cursor: pointer;
+            }
+            button:hover, button:focus {
+              color: var(--primary-color);
+              border-color: var(--primary-color);
+            }
+            a {
+              color: var(--primary-color);
+            }
+          }
+        |||;
+
+        local isSet(value) = value != null && value != '' && value != [];
+
+        local roleOf(spec) = std.get(spec, 'role', null);
+
+        local field = {
+          local c = self,
+          spec:: error 'field requires a spec',
+          value:: null,
+          html: {
+            element: 'label',
+            children: [
+              { element: 'span', children: [c.spec.name] },
+              if c.spec.type == 'array' then {
+                element: 'div',
+                attributes: { class: 'values' },
+                children: [controlsLib.arrayControl { spec:: c.spec, value:: c.value }],
+              }
+              else controlsLib.scalarControl { spec:: c.spec, value:: c.value },
+            ],
+          },
+        };
+
+        local group = {
+          local c = self,
+          title:: error 'group requires a title',
+          specs:: error 'group requires specs',
+          params:: {},
+          html: {
+            element: 'div',
+            attributes: { class: 'group' },
+            children: [
+              { element: 'span', attributes: { class: 'group-title' }, children: [c.title] },
+              {
+                element: 'div',
+                attributes: { class: 'fields' },
+                children: [field { spec:: spec, value:: std.get(c.params, spec.name, null) } for spec in c.specs],
+              },
+            ],
+          },
+        };
+
+        local clearLink = {
+          local c = self,
+          href:: error 'clearLink requires an href',
+          html: { element: 'a', attributes: { href: c.href }, children: ['Clear'] },
+        };
+
+        {
+          local c = self,
+          paramSpecs:: [],
+          params:: {},
+          clearHref:: null,
+          open:: true,
+          local filterSpecs = [spec for spec in c.paramSpecs if roleOf(spec) == 'filter'],
+          local sortSpecs = [spec for spec in c.paramSpecs if roleOf(spec) == 'sort'],
+          local keptSpecs = [spec for spec in c.paramSpecs if !std.member(['filter', 'sort', 'pagination'], roleOf(spec))],
+          local active = std.length([spec for spec in filterSpecs + sortSpecs if isSet(std.get(c.params, spec.name, null))]),
+          local hasFilters = std.length(filterSpecs) > 0,
+          local hasSort = std.length(sortSpecs) > 0,
+          local title = if hasFilters && hasSort then 'Filter & sort' else if hasFilters then 'Filter' else 'Sort',
+          visible:: hasFilters || hasSort,
+          html: [
+            { element: 'style', children: [style] },
+            {
+              element: 'details',
+              attributes: { class: 'card table-params', open: c.open || active > 0 },
+              children: [
+                { element: 'summary', children: [title + (if active > 0 then ' (%d)' % active else '')] },
+                {
+                  element: 'form',
+                  attributes: { method: 'get' },
+                  children:
+                    (if hasFilters then [group { title:: 'Filter', specs:: filterSpecs, params:: c.params }] else []) +
+                    (if hasSort then [group { title:: 'Sort', specs:: sortSpecs, params:: c.params }] else []) +
+                    [controlsLib.hiddenControl { name:: spec.name, value:: std.get(c.params, spec.name, null) } for spec in keptSpecs] +
+                    [{
+                      element: 'div',
+                      attributes: { class: 'buttons' },
+                      children:
+                        [{ element: 'button', attributes: { type: 'submit' }, children: ['Apply'] }] +
+                        (if active > 0 && c.clearHref != null then [clearLink { href:: c.clearHref }] else []),
+                    }],
+                },
+              ],
             },
           ],
         },
@@ -2192,6 +2554,10 @@ local actionLib =
       local found = safeGet($.data, at),
       local dataItems = if std.isArray(found) then found else [],
       items: [projectItem(item, columns) for item in dataItems],
+      local specs = std.get($, '_paramSpecs', []),
+      local params = std.get($, '_params', {}),
+      local droppedNames = [spec.name for spec in specs if std.member(['filter', 'sort', 'pagination'], std.get(spec, 'role', null))],
+      local cleared = $ { _params: { [k]: params[k] for k in std.objectFields(params) if !std.member(droppedNames, k) } },
       _view+:: {
         fragment:
           c.table {
@@ -2199,6 +2565,12 @@ local actionLib =
             columns:: columns,
             rowLinks:: linkspecs.rowLinksFor($, std.get($, 'linkSpecs', []), at),
             pagination:: std.get(std.get($, 'links', {}), 'pagination', null),
+            params:: c.params {
+              paramSpecs:: specs,
+              params:: params,
+              open:: std.get(std.get(table, 'params', {}), 'open', true),
+              clearHref:: if std.objectHasAll(cleared, '_queryPath') then cleared._queryPath else null,
+            },
           },
       },
     };
@@ -2235,6 +2607,7 @@ local actionLib =
       _view+:: {
         fragment: c.action {
           evaluationId:: std.get($, '_evaluationId', ''),
+          evaluatedAt:: std.get($, '_evaluatedAt', ''),
           summary:: std.get($, '_summary', ''),
           paramSpecs:: std.get($, '_paramSpecs', []),
           params:: std.get($, '_params', {}),
@@ -3629,11 +4002,14 @@ local nodeListsAppsLib =
             local rest = splitPrefix(valueSegs[1:]);
             { prefix: [valueSegs[0]] + rest.prefix, suffix: rest.suffix };
 
+        local originValue(node, name) =
+          if std.objectHasAll(node, '_vars') && std.objectHas(node._vars, name) then node._vars[name] else node[name];
+
         local resolveBase(root, node, prefixSegs) =
           std.foldl(
             function(acc, seg)
               if std.objectHas(seg, 'const') then acc[seg.const]
-              else acc[seg.origin](std.toString(node[seg.origin])),
+              else acc[seg.origin](std.toString(originValue(node, seg.origin))),
             prefixSegs,
             root
           );
@@ -3669,7 +4045,7 @@ local nodeListsAppsLib =
 
         local resolveLiteralSegment(node, item, seg) =
           if std.objectHas(seg, 'const') then seg.const
-          else if std.objectHas(seg, 'origin') then std.toString(node[seg.origin])
+          else if std.objectHas(seg, 'origin') then std.toString(originValue(node, seg.origin))
           else resolveKey(seg, item);
 
         local resolveLiteralSegments(node, item, segs) =
@@ -3988,30 +4364,20 @@ local nodeListsAppsLib =
                 return a.localeCompare(b);
               }
 
-              function firstCol(table) {
-                var th = table.querySelector('thead th');
-                return th ? th.dataset.col : null;
-              }
-
               function apply(table) {
                 var ths = headers(table);
                 ths.forEach(function (th) { th.classList.remove('sort-asc', 'sort-desc'); });
-                if (ths.length === 0) return;
-                var key = window.hashParams.get('sort');
-                var desc = window.hashParams.get('dir') === 'desc';
-                var i = 0;
-                if (key) {
-                  i = -1;
-                  ths.forEach(function (th, idx) { if (th.dataset.col === key) i = idx; });
-                  if (i < 0) { i = 0; desc = false; }
-                } else {
-                  desc = false;
-                }
-                ths[i].classList.add(desc ? 'sort-desc' : 'sort-asc');
                 var tbody = table.querySelector('tbody');
                 if (!tbody || tbody.querySelector('td.empty')) return;
                 var rows = Array.prototype.slice.call(tbody.querySelectorAll('tr'));
+                rows.forEach(function (r, idx) { if (r.dataset.order === undefined) r.dataset.order = String(idx); });
+                var key = window.hashParams.get('sort');
+                var desc = window.hashParams.get('dir') === 'desc';
+                var i = -1;
+                ths.forEach(function (th, idx) { if (th.dataset.col === key) i = idx; });
+                if (i >= 0) ths[i].classList.add(desc ? 'sort-desc' : 'sort-asc');
                 rows.sort(function (a, b) {
+                  if (i < 0) return Number(a.dataset.order) - Number(b.dataset.order);
                   var r = compare(cellText(a, i), cellText(b, i));
                   return desc ? -r : r;
                 });
@@ -4033,28 +4399,16 @@ local nodeListsAppsLib =
                 var table = th.closest('table.table');
                 if (!table) return;
                 var key = th.dataset.col;
-                var first = firstCol(table);
-                var curKey = window.hashParams.get('sort') || first;
+                var curKey = window.hashParams.get('sort');
                 var curDesc = window.hashParams.get('dir') === 'desc';
-                var nextKey;
-                var nextDesc;
                 if (curKey !== key) {
-                  nextKey = key;
-                  nextDesc = false;
+                  window.hashParams.set('sort', key);
+                  window.hashParams.remove('dir');
                 } else if (!curDesc) {
-                  nextKey = key;
-                  nextDesc = true;
+                  window.hashParams.set('dir', 'desc');
                 } else {
-                  nextKey = first;
-                  nextDesc = false;
-                }
-                if (nextKey === first && !nextDesc) {
                   window.hashParams.remove('sort');
                   window.hashParams.remove('dir');
-                } else {
-                  window.hashParams.set('sort', nextKey);
-                  if (nextDesc) window.hashParams.set('dir', 'desc');
-                  else window.hashParams.remove('dir');
                 }
                 applyAll();
               });
@@ -4152,10 +4506,12 @@ local nodeListsAppsLib =
             columns:: [],
             rowLinks:: [],
             pagination:: null,
+            params:: null,
             local rows = if std.isArray(c.items) then c.items else [],
             local nav = paginationNav { pagination:: c.pagination },
             html: [
               { element: 'style', children: [style] },
+            ] + (if c.params != null && c.params.visible then [c.params] else []) + [
               {
                 element: 'div',
                 attributes: { class: 'card table-card' },
@@ -5167,6 +5523,8 @@ local nodeListsAppsLib =
         breadcrumbs:
           local isVar(seg) = std.length(seg) > 0 && seg[0] == '$';
           local varName(seg) = std.substr(seg, 1, std.length(seg) - 1);
+          local varValue(node, name) =
+            if std.objectHasAll(node, '_vars') && std.objectHas(node._vars, name) then node._vars[name] else std.get(node, name, '');
 
           local style = |||
             @scope (.breadcrumbs) {
@@ -5224,7 +5582,7 @@ local nodeListsAppsLib =
                   local entry =
                     if isVar(seg) then
                       local v = varName(seg);
-                      local val = std.toString(std.get(c.node, v, ''));
+                      local val = std.toString(varValue(c.node, v));
                       { url: acc.url + '/' + v + '/' + val, name: v, value: val }
                     else
                       { url: acc.url + '/' + seg, name: null, value: seg };
@@ -5255,6 +5613,130 @@ local nodeListsAppsLib =
               ],
           },
         action:
+          local controlsLib =
+            local text(value) = if value == null then null else std.toString(value);
+
+            local option = {
+              local c = self,
+              value:: error 'option requires a value',
+              selected:: false,
+              html: {
+                element: 'option',
+                attributes: { value: c.value, selected: c.selected },
+                children: [c.value],
+              },
+            };
+
+            local numberControl = {
+              local c = self,
+              name:: error 'numberControl requires a name',
+              value:: null,
+              html: {
+                element: 'input',
+                attributes: { type: 'number', step: 'any', name: c.name, value: text(c.value) },
+              },
+            };
+
+            local textControl = {
+              local c = self,
+              name:: error 'textControl requires a name',
+              value:: null,
+              html: {
+                element: 'input',
+                attributes: { type: 'text', name: c.name, value: c.value },
+              },
+            };
+
+            local selectControl = {
+              local c = self,
+              name:: error 'selectControl requires a name',
+              options:: error 'selectControl requires options',
+              value:: null,
+              local current = if c.value == null then '' else std.toString(c.value),
+              html: {
+                element: 'select',
+                attributes: { name: c.name },
+                children: [
+                  option { value:: v, selected:: v == current }
+                  for v in [''] + c.options
+                ],
+              },
+            };
+
+            local multiSelectControl = {
+              local c = self,
+              name:: error 'multiSelectControl requires a name',
+              options:: error 'multiSelectControl requires options',
+              value:: null,
+              local current = [std.toString(v) for v in (if c.value == null then [] else c.value)],
+              html: {
+                element: 'select',
+                attributes: { name: c.name, multiple: true, size: std.min(std.length(c.options), 6) },
+                children: [
+                  option { value:: v, selected:: std.member(current, v) }
+                  for v in c.options
+                ],
+              },
+            };
+
+            local repeatedTextControl = {
+              local c = self,
+              name:: error 'repeatedTextControl requires a name',
+              value:: null,
+              html: [
+                { element: 'input', attributes: { type: 'text', name: c.name, value: v } }
+                for v in [std.toString(v) for v in (if c.value == null then [] else c.value)] + ['']
+              ],
+            };
+
+            local hiddenControl = {
+              local c = self,
+              name:: error 'hiddenControl requires a name',
+              value:: null,
+              html: [
+                { element: 'input', attributes: { type: 'hidden', name: c.name, value: std.toString(v) } }
+                for v in if c.value == null then [] else if std.isArray(c.value) then c.value else [c.value]
+              ],
+            };
+
+            local enumOf(spec) = [std.toString(v) for v in std.get(spec, 'enum', [])];
+
+            local itemSpec(spec) =
+              local items = std.get(spec, 'items', 'string');
+              if std.isObject(items) then items else { type: items };
+
+            local scalarTypes = ['number', 'string', 'boolean'];
+
+            local scalarControl = {
+              local c = self,
+              spec:: error 'scalarControl requires a spec',
+              name:: c.spec.name,
+              value:: null,
+              local enum = enumOf(c.spec),
+              html:
+                if std.length(enum) > 0 then (selectControl { name:: c.name, options:: enum, value:: c.value }).html
+                else if c.spec.type == 'boolean' then (selectControl { name:: c.name, options:: ['true', 'false'], value:: c.value }).html
+                else if c.spec.type == 'number' then (numberControl { name:: c.name, value:: c.value }).html
+                else (textControl { name:: c.name, value:: c.value }).html,
+            };
+
+            local arrayControl = {
+              local c = self,
+              spec:: error 'arrayControl requires a spec',
+              name:: c.spec.name,
+              value:: null,
+              local enum = enumOf(itemSpec(c.spec)),
+              html:
+                if std.length(enum) > 0 then (multiSelectControl { name:: c.name, options:: enum, value:: c.value }).html
+                else (repeatedTextControl { name:: c.name, value:: c.value }).html,
+            };
+
+            {
+              scalarTypes: scalarTypes,
+              scalarControl: scalarControl,
+              arrayControl: arrayControl,
+              hiddenControl: hiddenControl,
+            };
           local script = |||
             function isDirty(controls) {
               return Array.prototype.some.call(controls, function (control) {
@@ -5343,6 +5825,9 @@ local nodeListsAppsLib =
                 color: inherit;
                 opacity: 0.6;
               }
+              .planned {
+                opacity: 0.6;
+              }
               .buttons {
                 display: flex;
                 gap: 0.5em;
@@ -5379,6 +5864,19 @@ local nodeListsAppsLib =
 
           local paramsFormId = 'action-params';
 
+          local planned = {
+            local c = self,
+            at:: error 'planned requires at',
+            html: {
+              element: 'p',
+              attributes: { class: 'planned' },
+              children: [
+                'Planned ',
+                { element: 'time', attributes: { datetime: c.at }, children: [std.strReplace(std.substr(c.at, 0, 19), 'T', ' ')] },
+              ],
+            },
+          };
+
           local issue = {
             local c = self,
             message:: error 'issue requires a message',
@@ -5388,68 +5886,6 @@ local nodeListsAppsLib =
               attributes: { class: if c.hint then 'issue hint' else 'issue' },
               children: [c.message],
             },
-          };
-
-          local numberControl = {
-            local c = self,
-            name:: error 'numberControl requires a name',
-            value:: null,
-            html: {
-              element: 'input',
-              attributes: { type: 'number', step: 'any', name: c.name, value: if c.value == null then null else std.toString(c.value) },
-            },
-          };
-
-          local textControl = {
-            local c = self,
-            name:: error 'textControl requires a name',
-            value:: null,
-            html: {
-              element: 'input',
-              attributes: { type: 'text', name: c.name, value: c.value },
-            },
-          };
-
-          local booleanOption = {
-            local c = self,
-            value:: error 'booleanOption requires a value',
-            selected:: false,
-            html: {
-              element: 'option',
-              attributes: { value: c.value, selected: c.selected },
-              children: [c.value],
-            },
-          };
-
-          local booleanControl = {
-            local c = self,
-            name:: error 'booleanControl requires a name',
-            value:: null,
-            local current = if c.value == null then '' else std.toString(c.value),
-            html: {
-              element: 'select',
-              attributes: { name: c.name },
-              children: [
-                booleanOption { value:: v, selected:: v == current }
-                for v in ['', 'true', 'false']
-              ],
-            },
-          };
-
-          local hiddenControl = {
-            local c = self,
-            name:: error 'hiddenControl requires a name',
-            value:: null,
-            html: [
-              { element: 'input', attributes: { type: 'hidden', name: c.name, value: std.toString(v) } }
-              for v in if c.value == null then [] else if std.isArray(c.value) then c.value else [c.value]
-            ],
-          };
-
-          local controls = {
-            number: numberControl,
-            string: textControl,
-            boolean: booleanControl,
           };
 
           local field = {
@@ -5463,18 +5899,18 @@ local nodeListsAppsLib =
             local initial = std.objectHas(c.initialValues, name),
             local value = if present then c.params[name] else if initial then c.initialValues[name] else null,
             html:
-              if std.objectHas(controls, c.spec.type) then [{
+              if std.member(controlsLib.scalarTypes, c.spec.type) then [{
                 element: 'label',
                 children: [
                   { element: 'span', children: [name] },
-                  controls[c.spec.type] { name:: name, value:: value },
+                  controlsLib.scalarControl { spec:: c.spec, value:: value },
                 ],
               }] + [
                 issue { message:: i.message, hint:: !present }
                 for i in c.issues
                 if present || !initial
               ]
-              else hiddenControl { name:: name, value:: value },
+              else controlsLib.hiddenControl { name:: name, value:: value },
           };
 
           local paramsForm = {
@@ -5485,7 +5921,7 @@ local nodeListsAppsLib =
             issues:: [],
             html: {
               element: 'form',
-              attributes: { id: paramsFormId, class: 'params', method: 'get' },
+              attributes: { id: paramsFormId, class: 'params', method: 'get', autocomplete: 'off' },
               children: [
                 field {
                   spec:: spec,
@@ -5523,6 +5959,7 @@ local nodeListsAppsLib =
           {
             local c = self,
             evaluationId:: error 'Action requires an evaluationId',
+            evaluatedAt:: '',
             summary:: '',
             label:: 'Apply',
             paramSpecs:: [],
@@ -5532,7 +5969,7 @@ local nodeListsAppsLib =
             local hasParams = std.length(c.paramSpecs) > 0,
             local issues = if c.action != null && std.objectHas(c.action, 'issues') then c.action.issues else [],
             local applicable = c.action != null && !std.objectHas(c.action, 'issues'),
-            local paramNames = [spec.name for spec in c.paramSpecs if std.objectHas(controls, spec.type)],
+            local paramNames = [spec.name for spec in c.paramSpecs if std.member(controlsLib.scalarTypes, spec.type)],
             local formIssues = [i for i in issues if !std.member(paramNames, std.get(i, 'param', null))],
             html: [
               { element: 'style', children: [style] },
@@ -5542,6 +5979,7 @@ local nodeListsAppsLib =
                 attributes: { class: 'action card' },
                 children:
                   (if c.summary != '' then [{ element: 'p', children: [c.summary] }] else []) +
+                  (if c.evaluatedAt != '' then [planned { at:: c.evaluatedAt }] else []) +
                   [
                     issue { message:: if std.objectHas(i, 'param') then '%s: %s' % [i.param, i.message] else i.message }
                     for i in formIssues
@@ -5554,6 +5992,303 @@ local nodeListsAppsLib =
                       (if hasParams then [planButton] else []) +
                       (if applicable then [applyForm { evaluationId:: c.evaluationId, label:: c.label }] else []),
                   }],
+              },
+            ],
+          },
+        params:
+          local controlsLib =
+            local text(value) = if value == null then null else std.toString(value);
+
+            local option = {
+              local c = self,
+              value:: error 'option requires a value',
+              selected:: false,
+              html: {
+                element: 'option',
+                attributes: { value: c.value, selected: c.selected },
+                children: [c.value],
+              },
+            };
+
+            local numberControl = {
+              local c = self,
+              name:: error 'numberControl requires a name',
+              value:: null,
+              html: {
+                element: 'input',
+                attributes: { type: 'number', step: 'any', name: c.name, value: text(c.value) },
+              },
+            };
+
+            local textControl = {
+              local c = self,
+              name:: error 'textControl requires a name',
+              value:: null,
+              html: {
+                element: 'input',
+                attributes: { type: 'text', name: c.name, value: c.value },
+              },
+            };
+
+            local selectControl = {
+              local c = self,
+              name:: error 'selectControl requires a name',
+              options:: error 'selectControl requires options',
+              value:: null,
+              local current = if c.value == null then '' else std.toString(c.value),
+              html: {
+                element: 'select',
+                attributes: { name: c.name },
+                children: [
+                  option { value:: v, selected:: v == current }
+                  for v in [''] + c.options
+                ],
+              },
+            };
+
+            local multiSelectControl = {
+              local c = self,
+              name:: error 'multiSelectControl requires a name',
+              options:: error 'multiSelectControl requires options',
+              value:: null,
+              local current = [std.toString(v) for v in (if c.value == null then [] else c.value)],
+              html: {
+                element: 'select',
+                attributes: { name: c.name, multiple: true, size: std.min(std.length(c.options), 6) },
+                children: [
+                  option { value:: v, selected:: std.member(current, v) }
+                  for v in c.options
+                ],
+              },
+            };
+
+            local repeatedTextControl = {
+              local c = self,
+              name:: error 'repeatedTextControl requires a name',
+              value:: null,
+              html: [
+                { element: 'input', attributes: { type: 'text', name: c.name, value: v } }
+                for v in [std.toString(v) for v in (if c.value == null then [] else c.value)] + ['']
+              ],
+            };
+
+            local hiddenControl = {
+              local c = self,
+              name:: error 'hiddenControl requires a name',
+              value:: null,
+              html: [
+                { element: 'input', attributes: { type: 'hidden', name: c.name, value: std.toString(v) } }
+                for v in if c.value == null then [] else if std.isArray(c.value) then c.value else [c.value]
+              ],
+            };
+
+            local enumOf(spec) = [std.toString(v) for v in std.get(spec, 'enum', [])];
+
+            local itemSpec(spec) =
+              local items = std.get(spec, 'items', 'string');
+              if std.isObject(items) then items else { type: items };
+
+            local scalarTypes = ['number', 'string', 'boolean'];
+
+            local scalarControl = {
+              local c = self,
+              spec:: error 'scalarControl requires a spec',
+              name:: c.spec.name,
+              value:: null,
+              local enum = enumOf(c.spec),
+              html:
+                if std.length(enum) > 0 then (selectControl { name:: c.name, options:: enum, value:: c.value }).html
+                else if c.spec.type == 'boolean' then (selectControl { name:: c.name, options:: ['true', 'false'], value:: c.value }).html
+                else if c.spec.type == 'number' then (numberControl { name:: c.name, value:: c.value }).html
+                else (textControl { name:: c.name, value:: c.value }).html,
+            };
+
+            local arrayControl = {
+              local c = self,
+              spec:: error 'arrayControl requires a spec',
+              name:: c.spec.name,
+              value:: null,
+              local enum = enumOf(itemSpec(c.spec)),
+              html:
+                if std.length(enum) > 0 then (multiSelectControl { name:: c.name, options:: enum, value:: c.value }).html
+                else (repeatedTextControl { name:: c.name, value:: c.value }).html,
+            };
+
+            {
+              scalarTypes: scalarTypes,
+              scalarControl: scalarControl,
+              arrayControl: arrayControl,
+              hiddenControl: hiddenControl,
+            };
+
+          local style = |||
+            @scope (.table-params) {
+              :scope.card {
+                padding: 0.25em;
+              }
+              :scope {
+                font-family: monospace;
+              }
+              summary {
+                cursor: pointer;
+                color: var(--primary-color);
+                padding: 0.3em 0.4em;
+                user-select: none;
+              }
+              form {
+                display: flex;
+                flex-direction: column;
+                align-items: flex-start;
+                gap: 0.75em;
+                margin: 0;
+                padding: 0.3em 0.4em 0.6em;
+              }
+              .group {
+                display: flex;
+                flex-direction: column;
+                gap: 0.3em;
+              }
+              .group-title {
+                opacity: 0.6;
+              }
+              .fields {
+                display: flex;
+                flex-wrap: wrap;
+                align-items: flex-end;
+                gap: 0.5em 1em;
+              }
+              label {
+                display: flex;
+                flex-direction: column;
+                gap: 0.2em;
+              }
+              .values {
+                display: flex;
+                flex-direction: column;
+                gap: 0.2em;
+              }
+              input, select {
+                font-family: inherit;
+                font-size: inherit;
+                color: var(--on-background-color);
+                background-color: var(--container-low-color);
+                border: 1px solid var(--border-color);
+                border-radius: 0.5em;
+                padding: 0.3em 0.6em;
+              }
+              input:focus, select:focus {
+                outline: 2px solid var(--primary-color);
+                outline-offset: 2px;
+              }
+              .buttons {
+                display: flex;
+                align-items: center;
+                gap: 0.75em;
+              }
+              button {
+                font-family: inherit;
+                font-size: inherit;
+                color: var(--on-background-color);
+                background-color: var(--container-low-color);
+                border: 1px solid var(--border-color);
+                border-radius: 0.5em;
+                padding: 0.3em 1em;
+                cursor: pointer;
+              }
+              button:hover, button:focus {
+                color: var(--primary-color);
+                border-color: var(--primary-color);
+              }
+              a {
+                color: var(--primary-color);
+              }
+            }
+          |||;
+
+          local isSet(value) = value != null && value != '' && value != [];
+
+          local roleOf(spec) = std.get(spec, 'role', null);
+
+          local field = {
+            local c = self,
+            spec:: error 'field requires a spec',
+            value:: null,
+            html: {
+              element: 'label',
+              children: [
+                { element: 'span', children: [c.spec.name] },
+                if c.spec.type == 'array' then {
+                  element: 'div',
+                  attributes: { class: 'values' },
+                  children: [controlsLib.arrayControl { spec:: c.spec, value:: c.value }],
+                }
+                else controlsLib.scalarControl { spec:: c.spec, value:: c.value },
+              ],
+            },
+          };
+
+          local group = {
+            local c = self,
+            title:: error 'group requires a title',
+            specs:: error 'group requires specs',
+            params:: {},
+            html: {
+              element: 'div',
+              attributes: { class: 'group' },
+              children: [
+                { element: 'span', attributes: { class: 'group-title' }, children: [c.title] },
+                {
+                  element: 'div',
+                  attributes: { class: 'fields' },
+                  children: [field { spec:: spec, value:: std.get(c.params, spec.name, null) } for spec in c.specs],
+                },
+              ],
+            },
+          };
+
+          local clearLink = {
+            local c = self,
+            href:: error 'clearLink requires an href',
+            html: { element: 'a', attributes: { href: c.href }, children: ['Clear'] },
+          };
+
+          {
+            local c = self,
+            paramSpecs:: [],
+            params:: {},
+            clearHref:: null,
+            open:: true,
+            local filterSpecs = [spec for spec in c.paramSpecs if roleOf(spec) == 'filter'],
+            local sortSpecs = [spec for spec in c.paramSpecs if roleOf(spec) == 'sort'],
+            local keptSpecs = [spec for spec in c.paramSpecs if !std.member(['filter', 'sort', 'pagination'], roleOf(spec))],
+            local active = std.length([spec for spec in filterSpecs + sortSpecs if isSet(std.get(c.params, spec.name, null))]),
+            local hasFilters = std.length(filterSpecs) > 0,
+            local hasSort = std.length(sortSpecs) > 0,
+            local title = if hasFilters && hasSort then 'Filter & sort' else if hasFilters then 'Filter' else 'Sort',
+            visible:: hasFilters || hasSort,
+            html: [
+              { element: 'style', children: [style] },
+              {
+                element: 'details',
+                attributes: { class: 'card table-params', open: c.open || active > 0 },
+                children: [
+                  { element: 'summary', children: [title + (if active > 0 then ' (%d)' % active else '')] },
+                  {
+                    element: 'form',
+                    attributes: { method: 'get' },
+                    children:
+                      (if hasFilters then [group { title:: 'Filter', specs:: filterSpecs, params:: c.params }] else []) +
+                      (if hasSort then [group { title:: 'Sort', specs:: sortSpecs, params:: c.params }] else []) +
+                      [controlsLib.hiddenControl { name:: spec.name, value:: std.get(c.params, spec.name, null) } for spec in keptSpecs] +
+                      [{
+                        element: 'div',
+                        attributes: { class: 'buttons' },
+                        children:
+                          [{ element: 'button', attributes: { type: 'submit' }, children: ['Apply'] }] +
+                          (if active > 0 && c.clearHref != null then [clearLink { href:: c.clearHref }] else []),
+                      }],
+                  },
+                ],
               },
             ],
           },
@@ -5761,6 +6496,10 @@ local nodeListsAppsLib =
         local found = safeGet($.data, at),
         local dataItems = if std.isArray(found) then found else [],
         items: [projectItem(item, columns) for item in dataItems],
+        local specs = std.get($, '_paramSpecs', []),
+        local params = std.get($, '_params', {}),
+        local droppedNames = [spec.name for spec in specs if std.member(['filter', 'sort', 'pagination'], std.get(spec, 'role', null))],
+        local cleared = $ { _params: { [k]: params[k] for k in std.objectFields(params) if !std.member(droppedNames, k) } },
         _view+:: {
           fragment:
             c.table {
@@ -5768,6 +6507,12 @@ local nodeListsAppsLib =
               columns:: columns,
               rowLinks:: linkspecs.rowLinksFor($, std.get($, 'linkSpecs', []), at),
               pagination:: std.get(std.get($, 'links', {}), 'pagination', null),
+              params:: c.params {
+                paramSpecs:: specs,
+                params:: params,
+                open:: std.get(std.get(table, 'params', {}), 'open', true),
+                clearHref:: if std.objectHasAll(cleared, '_queryPath') then cleared._queryPath else null,
+              },
             },
         },
       };
@@ -5804,6 +6549,7 @@ local nodeListsAppsLib =
         _view+:: {
           fragment: c.action {
             evaluationId:: std.get($, '_evaluationId', ''),
+            evaluatedAt:: std.get($, '_evaluatedAt', ''),
             summary:: std.get($, '_summary', ''),
             paramSpecs:: std.get($, '_paramSpecs', []),
             params:: std.get($, '_params', {}),
@@ -5986,11 +6732,14 @@ local nodeListsAppsLib =
           local rest = splitPrefix(valueSegs[1:]);
           { prefix: [valueSegs[0]] + rest.prefix, suffix: rest.suffix };
 
+      local originValue(node, name) =
+        if std.objectHasAll(node, '_vars') && std.objectHas(node._vars, name) then node._vars[name] else node[name];
+
       local resolveBase(root, node, prefixSegs) =
         std.foldl(
           function(acc, seg)
             if std.objectHas(seg, 'const') then acc[seg.const]
-            else acc[seg.origin](std.toString(node[seg.origin])),
+            else acc[seg.origin](std.toString(originValue(node, seg.origin))),
           prefixSegs,
           root
         );
@@ -6026,7 +6775,7 @@ local nodeListsAppsLib =
 
       local resolveLiteralSegment(node, item, seg) =
         if std.objectHas(seg, 'const') then seg.const
-        else if std.objectHas(seg, 'origin') then std.toString(node[seg.origin])
+        else if std.objectHas(seg, 'origin') then std.toString(originValue(node, seg.origin))
         else resolveKey(seg, item);
 
       local resolveLiteralSegments(node, item, segs) =
@@ -6345,30 +7094,20 @@ local nodeListsAppsLib =
               return a.localeCompare(b);
             }
 
-            function firstCol(table) {
-              var th = table.querySelector('thead th');
-              return th ? th.dataset.col : null;
-            }
-
             function apply(table) {
               var ths = headers(table);
               ths.forEach(function (th) { th.classList.remove('sort-asc', 'sort-desc'); });
-              if (ths.length === 0) return;
-              var key = window.hashParams.get('sort');
-              var desc = window.hashParams.get('dir') === 'desc';
-              var i = 0;
-              if (key) {
-                i = -1;
-                ths.forEach(function (th, idx) { if (th.dataset.col === key) i = idx; });
-                if (i < 0) { i = 0; desc = false; }
-              } else {
-                desc = false;
-              }
-              ths[i].classList.add(desc ? 'sort-desc' : 'sort-asc');
               var tbody = table.querySelector('tbody');
               if (!tbody || tbody.querySelector('td.empty')) return;
               var rows = Array.prototype.slice.call(tbody.querySelectorAll('tr'));
+              rows.forEach(function (r, idx) { if (r.dataset.order === undefined) r.dataset.order = String(idx); });
+              var key = window.hashParams.get('sort');
+              var desc = window.hashParams.get('dir') === 'desc';
+              var i = -1;
+              ths.forEach(function (th, idx) { if (th.dataset.col === key) i = idx; });
+              if (i >= 0) ths[i].classList.add(desc ? 'sort-desc' : 'sort-asc');
               rows.sort(function (a, b) {
+                if (i < 0) return Number(a.dataset.order) - Number(b.dataset.order);
                 var r = compare(cellText(a, i), cellText(b, i));
                 return desc ? -r : r;
               });
@@ -6390,28 +7129,16 @@ local nodeListsAppsLib =
               var table = th.closest('table.table');
               if (!table) return;
               var key = th.dataset.col;
-              var first = firstCol(table);
-              var curKey = window.hashParams.get('sort') || first;
+              var curKey = window.hashParams.get('sort');
               var curDesc = window.hashParams.get('dir') === 'desc';
-              var nextKey;
-              var nextDesc;
               if (curKey !== key) {
-                nextKey = key;
-                nextDesc = false;
+                window.hashParams.set('sort', key);
+                window.hashParams.remove('dir');
               } else if (!curDesc) {
-                nextKey = key;
-                nextDesc = true;
+                window.hashParams.set('dir', 'desc');
               } else {
-                nextKey = first;
-                nextDesc = false;
-              }
-              if (nextKey === first && !nextDesc) {
                 window.hashParams.remove('sort');
                 window.hashParams.remove('dir');
-              } else {
-                window.hashParams.set('sort', nextKey);
-                if (nextDesc) window.hashParams.set('dir', 'desc');
-                else window.hashParams.remove('dir');
               }
               applyAll();
             });
@@ -6509,10 +7236,12 @@ local nodeListsAppsLib =
           columns:: [],
           rowLinks:: [],
           pagination:: null,
+          params:: null,
           local rows = if std.isArray(c.items) then c.items else [],
           local nav = paginationNav { pagination:: c.pagination },
           html: [
             { element: 'style', children: [style] },
+          ] + (if c.params != null && c.params.visible then [c.params] else []) + [
             {
               element: 'div',
               attributes: { class: 'card table-card' },
@@ -7524,6 +8253,8 @@ local nodeListsAppsLib =
       breadcrumbs:
         local isVar(seg) = std.length(seg) > 0 && seg[0] == '$';
         local varName(seg) = std.substr(seg, 1, std.length(seg) - 1);
+        local varValue(node, name) =
+          if std.objectHasAll(node, '_vars') && std.objectHas(node._vars, name) then node._vars[name] else std.get(node, name, '');
 
         local style = |||
           @scope (.breadcrumbs) {
@@ -7581,7 +8312,7 @@ local nodeListsAppsLib =
                 local entry =
                   if isVar(seg) then
                     local v = varName(seg);
-                    local val = std.toString(std.get(c.node, v, ''));
+                    local val = std.toString(varValue(c.node, v));
                     { url: acc.url + '/' + v + '/' + val, name: v, value: val }
                   else
                     { url: acc.url + '/' + seg, name: null, value: seg };
@@ -7612,6 +8343,130 @@ local nodeListsAppsLib =
             ],
         },
       action:
+        local controlsLib =
+          local text(value) = if value == null then null else std.toString(value);
+
+          local option = {
+            local c = self,
+            value:: error 'option requires a value',
+            selected:: false,
+            html: {
+              element: 'option',
+              attributes: { value: c.value, selected: c.selected },
+              children: [c.value],
+            },
+          };
+
+          local numberControl = {
+            local c = self,
+            name:: error 'numberControl requires a name',
+            value:: null,
+            html: {
+              element: 'input',
+              attributes: { type: 'number', step: 'any', name: c.name, value: text(c.value) },
+            },
+          };
+
+          local textControl = {
+            local c = self,
+            name:: error 'textControl requires a name',
+            value:: null,
+            html: {
+              element: 'input',
+              attributes: { type: 'text', name: c.name, value: c.value },
+            },
+          };
+
+          local selectControl = {
+            local c = self,
+            name:: error 'selectControl requires a name',
+            options:: error 'selectControl requires options',
+            value:: null,
+            local current = if c.value == null then '' else std.toString(c.value),
+            html: {
+              element: 'select',
+              attributes: { name: c.name },
+              children: [
+                option { value:: v, selected:: v == current }
+                for v in [''] + c.options
+              ],
+            },
+          };
+
+          local multiSelectControl = {
+            local c = self,
+            name:: error 'multiSelectControl requires a name',
+            options:: error 'multiSelectControl requires options',
+            value:: null,
+            local current = [std.toString(v) for v in (if c.value == null then [] else c.value)],
+            html: {
+              element: 'select',
+              attributes: { name: c.name, multiple: true, size: std.min(std.length(c.options), 6) },
+              children: [
+                option { value:: v, selected:: std.member(current, v) }
+                for v in c.options
+              ],
+            },
+          };
+
+          local repeatedTextControl = {
+            local c = self,
+            name:: error 'repeatedTextControl requires a name',
+            value:: null,
+            html: [
+              { element: 'input', attributes: { type: 'text', name: c.name, value: v } }
+              for v in [std.toString(v) for v in (if c.value == null then [] else c.value)] + ['']
+            ],
+          };
+
+          local hiddenControl = {
+            local c = self,
+            name:: error 'hiddenControl requires a name',
+            value:: null,
+            html: [
+              { element: 'input', attributes: { type: 'hidden', name: c.name, value: std.toString(v) } }
+              for v in if c.value == null then [] else if std.isArray(c.value) then c.value else [c.value]
+            ],
+          };
+
+          local enumOf(spec) = [std.toString(v) for v in std.get(spec, 'enum', [])];
+
+          local itemSpec(spec) =
+            local items = std.get(spec, 'items', 'string');
+            if std.isObject(items) then items else { type: items };
+
+          local scalarTypes = ['number', 'string', 'boolean'];
+
+          local scalarControl = {
+            local c = self,
+            spec:: error 'scalarControl requires a spec',
+            name:: c.spec.name,
+            value:: null,
+            local enum = enumOf(c.spec),
+            html:
+              if std.length(enum) > 0 then (selectControl { name:: c.name, options:: enum, value:: c.value }).html
+              else if c.spec.type == 'boolean' then (selectControl { name:: c.name, options:: ['true', 'false'], value:: c.value }).html
+              else if c.spec.type == 'number' then (numberControl { name:: c.name, value:: c.value }).html
+              else (textControl { name:: c.name, value:: c.value }).html,
+          };
+
+          local arrayControl = {
+            local c = self,
+            spec:: error 'arrayControl requires a spec',
+            name:: c.spec.name,
+            value:: null,
+            local enum = enumOf(itemSpec(c.spec)),
+            html:
+              if std.length(enum) > 0 then (multiSelectControl { name:: c.name, options:: enum, value:: c.value }).html
+              else (repeatedTextControl { name:: c.name, value:: c.value }).html,
+          };
+
+          {
+            scalarTypes: scalarTypes,
+            scalarControl: scalarControl,
+            arrayControl: arrayControl,
+            hiddenControl: hiddenControl,
+          };
         local script = |||
           function isDirty(controls) {
             return Array.prototype.some.call(controls, function (control) {
@@ -7700,6 +8555,9 @@ local nodeListsAppsLib =
               color: inherit;
               opacity: 0.6;
             }
+            .planned {
+              opacity: 0.6;
+            }
             .buttons {
               display: flex;
               gap: 0.5em;
@@ -7736,6 +8594,19 @@ local nodeListsAppsLib =
 
         local paramsFormId = 'action-params';
 
+        local planned = {
+          local c = self,
+          at:: error 'planned requires at',
+          html: {
+            element: 'p',
+            attributes: { class: 'planned' },
+            children: [
+              'Planned ',
+              { element: 'time', attributes: { datetime: c.at }, children: [std.strReplace(std.substr(c.at, 0, 19), 'T', ' ')] },
+            ],
+          },
+        };
+
         local issue = {
           local c = self,
           message:: error 'issue requires a message',
@@ -7745,68 +8616,6 @@ local nodeListsAppsLib =
             attributes: { class: if c.hint then 'issue hint' else 'issue' },
             children: [c.message],
           },
-        };
-
-        local numberControl = {
-          local c = self,
-          name:: error 'numberControl requires a name',
-          value:: null,
-          html: {
-            element: 'input',
-            attributes: { type: 'number', step: 'any', name: c.name, value: if c.value == null then null else std.toString(c.value) },
-          },
-        };
-
-        local textControl = {
-          local c = self,
-          name:: error 'textControl requires a name',
-          value:: null,
-          html: {
-            element: 'input',
-            attributes: { type: 'text', name: c.name, value: c.value },
-          },
-        };
-
-        local booleanOption = {
-          local c = self,
-          value:: error 'booleanOption requires a value',
-          selected:: false,
-          html: {
-            element: 'option',
-            attributes: { value: c.value, selected: c.selected },
-            children: [c.value],
-          },
-        };
-
-        local booleanControl = {
-          local c = self,
-          name:: error 'booleanControl requires a name',
-          value:: null,
-          local current = if c.value == null then '' else std.toString(c.value),
-          html: {
-            element: 'select',
-            attributes: { name: c.name },
-            children: [
-              booleanOption { value:: v, selected:: v == current }
-              for v in ['', 'true', 'false']
-            ],
-          },
-        };
-
-        local hiddenControl = {
-          local c = self,
-          name:: error 'hiddenControl requires a name',
-          value:: null,
-          html: [
-            { element: 'input', attributes: { type: 'hidden', name: c.name, value: std.toString(v) } }
-            for v in if c.value == null then [] else if std.isArray(c.value) then c.value else [c.value]
-          ],
-        };
-
-        local controls = {
-          number: numberControl,
-          string: textControl,
-          boolean: booleanControl,
         };
 
         local field = {
@@ -7820,18 +8629,18 @@ local nodeListsAppsLib =
           local initial = std.objectHas(c.initialValues, name),
           local value = if present then c.params[name] else if initial then c.initialValues[name] else null,
           html:
-            if std.objectHas(controls, c.spec.type) then [{
+            if std.member(controlsLib.scalarTypes, c.spec.type) then [{
               element: 'label',
               children: [
                 { element: 'span', children: [name] },
-                controls[c.spec.type] { name:: name, value:: value },
+                controlsLib.scalarControl { spec:: c.spec, value:: value },
               ],
             }] + [
               issue { message:: i.message, hint:: !present }
               for i in c.issues
               if present || !initial
             ]
-            else hiddenControl { name:: name, value:: value },
+            else controlsLib.hiddenControl { name:: name, value:: value },
         };
 
         local paramsForm = {
@@ -7842,7 +8651,7 @@ local nodeListsAppsLib =
           issues:: [],
           html: {
             element: 'form',
-            attributes: { id: paramsFormId, class: 'params', method: 'get' },
+            attributes: { id: paramsFormId, class: 'params', method: 'get', autocomplete: 'off' },
             children: [
               field {
                 spec:: spec,
@@ -7880,6 +8689,7 @@ local nodeListsAppsLib =
         {
           local c = self,
           evaluationId:: error 'Action requires an evaluationId',
+          evaluatedAt:: '',
           summary:: '',
           label:: 'Apply',
           paramSpecs:: [],
@@ -7889,7 +8699,7 @@ local nodeListsAppsLib =
           local hasParams = std.length(c.paramSpecs) > 0,
           local issues = if c.action != null && std.objectHas(c.action, 'issues') then c.action.issues else [],
           local applicable = c.action != null && !std.objectHas(c.action, 'issues'),
-          local paramNames = [spec.name for spec in c.paramSpecs if std.objectHas(controls, spec.type)],
+          local paramNames = [spec.name for spec in c.paramSpecs if std.member(controlsLib.scalarTypes, spec.type)],
           local formIssues = [i for i in issues if !std.member(paramNames, std.get(i, 'param', null))],
           html: [
             { element: 'style', children: [style] },
@@ -7899,6 +8709,7 @@ local nodeListsAppsLib =
               attributes: { class: 'action card' },
               children:
                 (if c.summary != '' then [{ element: 'p', children: [c.summary] }] else []) +
+                (if c.evaluatedAt != '' then [planned { at:: c.evaluatedAt }] else []) +
                 [
                   issue { message:: if std.objectHas(i, 'param') then '%s: %s' % [i.param, i.message] else i.message }
                   for i in formIssues
@@ -7911,6 +8722,303 @@ local nodeListsAppsLib =
                     (if hasParams then [planButton] else []) +
                     (if applicable then [applyForm { evaluationId:: c.evaluationId, label:: c.label }] else []),
                 }],
+            },
+          ],
+        },
+      params:
+        local controlsLib =
+          local text(value) = if value == null then null else std.toString(value);
+
+          local option = {
+            local c = self,
+            value:: error 'option requires a value',
+            selected:: false,
+            html: {
+              element: 'option',
+              attributes: { value: c.value, selected: c.selected },
+              children: [c.value],
+            },
+          };
+
+          local numberControl = {
+            local c = self,
+            name:: error 'numberControl requires a name',
+            value:: null,
+            html: {
+              element: 'input',
+              attributes: { type: 'number', step: 'any', name: c.name, value: text(c.value) },
+            },
+          };
+
+          local textControl = {
+            local c = self,
+            name:: error 'textControl requires a name',
+            value:: null,
+            html: {
+              element: 'input',
+              attributes: { type: 'text', name: c.name, value: c.value },
+            },
+          };
+
+          local selectControl = {
+            local c = self,
+            name:: error 'selectControl requires a name',
+            options:: error 'selectControl requires options',
+            value:: null,
+            local current = if c.value == null then '' else std.toString(c.value),
+            html: {
+              element: 'select',
+              attributes: { name: c.name },
+              children: [
+                option { value:: v, selected:: v == current }
+                for v in [''] + c.options
+              ],
+            },
+          };
+
+          local multiSelectControl = {
+            local c = self,
+            name:: error 'multiSelectControl requires a name',
+            options:: error 'multiSelectControl requires options',
+            value:: null,
+            local current = [std.toString(v) for v in (if c.value == null then [] else c.value)],
+            html: {
+              element: 'select',
+              attributes: { name: c.name, multiple: true, size: std.min(std.length(c.options), 6) },
+              children: [
+                option { value:: v, selected:: std.member(current, v) }
+                for v in c.options
+              ],
+            },
+          };
+
+          local repeatedTextControl = {
+            local c = self,
+            name:: error 'repeatedTextControl requires a name',
+            value:: null,
+            html: [
+              { element: 'input', attributes: { type: 'text', name: c.name, value: v } }
+              for v in [std.toString(v) for v in (if c.value == null then [] else c.value)] + ['']
+            ],
+          };
+
+          local hiddenControl = {
+            local c = self,
+            name:: error 'hiddenControl requires a name',
+            value:: null,
+            html: [
+              { element: 'input', attributes: { type: 'hidden', name: c.name, value: std.toString(v) } }
+              for v in if c.value == null then [] else if std.isArray(c.value) then c.value else [c.value]
+            ],
+          };
+
+          local enumOf(spec) = [std.toString(v) for v in std.get(spec, 'enum', [])];
+
+          local itemSpec(spec) =
+            local items = std.get(spec, 'items', 'string');
+            if std.isObject(items) then items else { type: items };
+
+          local scalarTypes = ['number', 'string', 'boolean'];
+
+          local scalarControl = {
+            local c = self,
+            spec:: error 'scalarControl requires a spec',
+            name:: c.spec.name,
+            value:: null,
+            local enum = enumOf(c.spec),
+            html:
+              if std.length(enum) > 0 then (selectControl { name:: c.name, options:: enum, value:: c.value }).html
+              else if c.spec.type == 'boolean' then (selectControl { name:: c.name, options:: ['true', 'false'], value:: c.value }).html
+              else if c.spec.type == 'number' then (numberControl { name:: c.name, value:: c.value }).html
+              else (textControl { name:: c.name, value:: c.value }).html,
+          };
+
+          local arrayControl = {
+            local c = self,
+            spec:: error 'arrayControl requires a spec',
+            name:: c.spec.name,
+            value:: null,
+            local enum = enumOf(itemSpec(c.spec)),
+            html:
+              if std.length(enum) > 0 then (multiSelectControl { name:: c.name, options:: enum, value:: c.value }).html
+              else (repeatedTextControl { name:: c.name, value:: c.value }).html,
+          };
+
+          {
+            scalarTypes: scalarTypes,
+            scalarControl: scalarControl,
+            arrayControl: arrayControl,
+            hiddenControl: hiddenControl,
+          };
+
+        local style = |||
+          @scope (.table-params) {
+            :scope.card {
+              padding: 0.25em;
+            }
+            :scope {
+              font-family: monospace;
+            }
+            summary {
+              cursor: pointer;
+              color: var(--primary-color);
+              padding: 0.3em 0.4em;
+              user-select: none;
+            }
+            form {
+              display: flex;
+              flex-direction: column;
+              align-items: flex-start;
+              gap: 0.75em;
+              margin: 0;
+              padding: 0.3em 0.4em 0.6em;
+            }
+            .group {
+              display: flex;
+              flex-direction: column;
+              gap: 0.3em;
+            }
+            .group-title {
+              opacity: 0.6;
+            }
+            .fields {
+              display: flex;
+              flex-wrap: wrap;
+              align-items: flex-end;
+              gap: 0.5em 1em;
+            }
+            label {
+              display: flex;
+              flex-direction: column;
+              gap: 0.2em;
+            }
+            .values {
+              display: flex;
+              flex-direction: column;
+              gap: 0.2em;
+            }
+            input, select {
+              font-family: inherit;
+              font-size: inherit;
+              color: var(--on-background-color);
+              background-color: var(--container-low-color);
+              border: 1px solid var(--border-color);
+              border-radius: 0.5em;
+              padding: 0.3em 0.6em;
+            }
+            input:focus, select:focus {
+              outline: 2px solid var(--primary-color);
+              outline-offset: 2px;
+            }
+            .buttons {
+              display: flex;
+              align-items: center;
+              gap: 0.75em;
+            }
+            button {
+              font-family: inherit;
+              font-size: inherit;
+              color: var(--on-background-color);
+              background-color: var(--container-low-color);
+              border: 1px solid var(--border-color);
+              border-radius: 0.5em;
+              padding: 0.3em 1em;
+              cursor: pointer;
+            }
+            button:hover, button:focus {
+              color: var(--primary-color);
+              border-color: var(--primary-color);
+            }
+            a {
+              color: var(--primary-color);
+            }
+          }
+        |||;
+
+        local isSet(value) = value != null && value != '' && value != [];
+
+        local roleOf(spec) = std.get(spec, 'role', null);
+
+        local field = {
+          local c = self,
+          spec:: error 'field requires a spec',
+          value:: null,
+          html: {
+            element: 'label',
+            children: [
+              { element: 'span', children: [c.spec.name] },
+              if c.spec.type == 'array' then {
+                element: 'div',
+                attributes: { class: 'values' },
+                children: [controlsLib.arrayControl { spec:: c.spec, value:: c.value }],
+              }
+              else controlsLib.scalarControl { spec:: c.spec, value:: c.value },
+            ],
+          },
+        };
+
+        local group = {
+          local c = self,
+          title:: error 'group requires a title',
+          specs:: error 'group requires specs',
+          params:: {},
+          html: {
+            element: 'div',
+            attributes: { class: 'group' },
+            children: [
+              { element: 'span', attributes: { class: 'group-title' }, children: [c.title] },
+              {
+                element: 'div',
+                attributes: { class: 'fields' },
+                children: [field { spec:: spec, value:: std.get(c.params, spec.name, null) } for spec in c.specs],
+              },
+            ],
+          },
+        };
+
+        local clearLink = {
+          local c = self,
+          href:: error 'clearLink requires an href',
+          html: { element: 'a', attributes: { href: c.href }, children: ['Clear'] },
+        };
+
+        {
+          local c = self,
+          paramSpecs:: [],
+          params:: {},
+          clearHref:: null,
+          open:: true,
+          local filterSpecs = [spec for spec in c.paramSpecs if roleOf(spec) == 'filter'],
+          local sortSpecs = [spec for spec in c.paramSpecs if roleOf(spec) == 'sort'],
+          local keptSpecs = [spec for spec in c.paramSpecs if !std.member(['filter', 'sort', 'pagination'], roleOf(spec))],
+          local active = std.length([spec for spec in filterSpecs + sortSpecs if isSet(std.get(c.params, spec.name, null))]),
+          local hasFilters = std.length(filterSpecs) > 0,
+          local hasSort = std.length(sortSpecs) > 0,
+          local title = if hasFilters && hasSort then 'Filter & sort' else if hasFilters then 'Filter' else 'Sort',
+          visible:: hasFilters || hasSort,
+          html: [
+            { element: 'style', children: [style] },
+            {
+              element: 'details',
+              attributes: { class: 'card table-params', open: c.open || active > 0 },
+              children: [
+                { element: 'summary', children: [title + (if active > 0 then ' (%d)' % active else '')] },
+                {
+                  element: 'form',
+                  attributes: { method: 'get' },
+                  children:
+                    (if hasFilters then [group { title:: 'Filter', specs:: filterSpecs, params:: c.params }] else []) +
+                    (if hasSort then [group { title:: 'Sort', specs:: sortSpecs, params:: c.params }] else []) +
+                    [controlsLib.hiddenControl { name:: spec.name, value:: std.get(c.params, spec.name, null) } for spec in keptSpecs] +
+                    [{
+                      element: 'div',
+                      attributes: { class: 'buttons' },
+                      children:
+                        [{ element: 'button', attributes: { type: 'submit' }, children: ['Apply'] }] +
+                        (if active > 0 && c.clearHref != null then [clearLink { href:: c.clearHref }] else []),
+                    }],
+                },
+              ],
             },
           ],
         },
@@ -8118,6 +9226,10 @@ local nodeListsAppsLib =
       local found = safeGet($.data, at),
       local dataItems = if std.isArray(found) then found else [],
       items: [projectItem(item, columns) for item in dataItems],
+      local specs = std.get($, '_paramSpecs', []),
+      local params = std.get($, '_params', {}),
+      local droppedNames = [spec.name for spec in specs if std.member(['filter', 'sort', 'pagination'], std.get(spec, 'role', null))],
+      local cleared = $ { _params: { [k]: params[k] for k in std.objectFields(params) if !std.member(droppedNames, k) } },
       _view+:: {
         fragment:
           c.table {
@@ -8125,6 +9237,12 @@ local nodeListsAppsLib =
             columns:: columns,
             rowLinks:: linkspecs.rowLinksFor($, std.get($, 'linkSpecs', []), at),
             pagination:: std.get(std.get($, 'links', {}), 'pagination', null),
+            params:: c.params {
+              paramSpecs:: specs,
+              params:: params,
+              open:: std.get(std.get(table, 'params', {}), 'open', true),
+              clearHref:: if std.objectHasAll(cleared, '_queryPath') then cleared._queryPath else null,
+            },
           },
       },
     };
@@ -8161,6 +9279,7 @@ local nodeListsAppsLib =
       _view+:: {
         fragment: c.action {
           evaluationId:: std.get($, '_evaluationId', ''),
+          evaluatedAt:: std.get($, '_evaluatedAt', ''),
           summary:: std.get($, '_summary', ''),
           paramSpecs:: std.get($, '_paramSpecs', []),
           params:: std.get($, '_params', {}),
